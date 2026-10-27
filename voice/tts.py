@@ -46,11 +46,9 @@ def _get_env_voice_enabled() -> bool:
 
 def _get_default_provider() -> str:
     env_provider = os.environ.get("TTS_PROVIDER", "").strip().lower()
-    if env_provider in (PROVIDER_SARVAM, PROVIDER_LOCAL):
-        return env_provider
-    # If SARVAM_API_KEY is configured, default to Sarvam; otherwise local SAPI5
-    if get_sarvam_api_key():
+    if env_provider == PROVIDER_SARVAM:
         return PROVIDER_SARVAM
+    # Default to zero-cost local offline SAPI5 (pyttsx3)
     return PROVIDER_LOCAL
 
 
@@ -136,13 +134,18 @@ def speak(text: str) -> bool:
         # 2. Delegate to active provider
         if _active_provider == PROVIDER_SARVAM:
             try:
-                return speak_sarvam(clean_text)
+                spoken = speak_sarvam(clean_text)
+                if spoken:
+                    return True
+                # If Sarvam fails (e.g. status 400 invalid language/script or quota limit), fall back to offline local SAPI5
+                print("\n[Voice Fallback]: Sarvam TTS unavailable or script unsupported. Speaking via Local SAPI5...")
+                return speak_local(clean_text)
             except KeyboardInterrupt:
                 stop_speech()
                 raise
             except Exception as e:
-                print(f"\n[Voice Warning]: Sarvam TTS error ({type(e).__name__}). Continuing in text-only mode.")
-                return False
+                print(f"\n[Voice Warning]: Sarvam TTS error ({type(e).__name__}). Speaking via Local SAPI5...")
+                return speak_local(clean_text)
 
         elif _active_provider == PROVIDER_LOCAL:
             try:

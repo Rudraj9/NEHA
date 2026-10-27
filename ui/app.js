@@ -13,7 +13,7 @@
     state: 'hands_free_off',
     handsfreeActive: false,
     voiceEnabled: true,
-    ttsProvider: 'sarvam',
+    ttsProvider: 'local',
     micDevice: '',
     recordingDuration: 8,
     silenceThreshold: 300,
@@ -23,8 +23,8 @@
     wakeWordStatus: { available: false },
     vadSettings: {
       silence_duration: 1.3,
-      follow_up_timeout: 4.5,
-      speech_start_timeout: 6.0
+      follow_up_timeout: 15.0,
+      speech_start_timeout: 10.0
     },
     drawerOpen: false,
     unreadMessages: false,
@@ -84,7 +84,6 @@
     wakeSetupModal: document.getElementById('wake-setup-modal'),
     btnCloseWakeSetup: document.getElementById('btn-close-wake-setup'),
     btnWakeSetupOk: document.getElementById('btn-wake-setup-ok'),
-    linkPicovoiceConsole: document.getElementById('link-picovoice-console'),
 
     // Settings Modal
     settingsModal: document.getElementById('settings-modal'),
@@ -216,8 +215,8 @@
       case 'idle':
         AppState.handsfreeActive = false;
         DOM.mainStatusDot.className = 'status-indicator-dot';
-        DOM.mainStatusTag.textContent = 'Hands-Free Off';
-        DOM.presenceStateTitle.textContent = 'NEHA';
+        DOM.mainStatusTag.textContent = 'Mic off.';
+        DOM.presenceStateTitle.textContent = 'Mic off.';
         DOM.presenceStateDesc.textContent = extraData.message || 'Hands-free is disabled. Enable below or click to talk.';
         DOM.btnToggleHandsfree.className = 'btn-handsfree';
         DOM.handsfreeBtnText.textContent = 'Enable Hands-Free';
@@ -228,15 +227,30 @@
         DOM.reviewCard.classList.remove('active');
         break;
 
+      case 'setup_required':
+        AppState.handsfreeActive = false;
+        DOM.mainStatusDot.className = 'status-indicator-dot';
+        DOM.mainStatusTag.textContent = 'Setup required';
+        DOM.presenceStateTitle.textContent = 'Setup required';
+        DOM.presenceStateDesc.textContent = extraData.message || 'Local Vosk model directory missing in models/.';
+        DOM.btnToggleHandsfree.className = 'btn-handsfree';
+        DOM.handsfreeBtnText.textContent = 'Enable Hands-Free';
+        DOM.handsfreeBtnHint.textContent = 'Setup Required';
+        DOM.handsfreeStatePill.className = 'handsfree-status-pill off';
+        DOM.handsfreeStatePill.textContent = 'SETUP';
+        DOM.recordingBar.classList.remove('active');
+        DOM.reviewCard.classList.remove('active');
+        break;
+
       case 'waiting_for_wake':
         AppState.handsfreeActive = true;
         DOM.mainStatusDot.className = 'status-indicator-dot active';
-        DOM.mainStatusTag.textContent = 'Listening for Wake-Word';
-        DOM.presenceStateTitle.textContent = 'Waiting for “Hi NEHA”';
-        DOM.presenceStateDesc.textContent = extraData.notice || 'Local detector is active. Say “Hi NEHA” to start speaking.';
+        DOM.mainStatusTag.textContent = 'Waiting for Hi NEHA';
+        DOM.presenceStateTitle.textContent = 'Waiting for Hi NEHA';
+        DOM.presenceStateDesc.textContent = extraData.notice || 'Continuous local background listening active. Say “Hi NEHA” to start.';
         DOM.btnToggleHandsfree.className = 'btn-handsfree active';
         DOM.handsfreeBtnText.textContent = 'Hands-Free Active';
-        DOM.handsfreeBtnHint.textContent = 'Listening for “Hi NEHA”';
+        DOM.handsfreeBtnHint.textContent = 'Say “Hi NEHA”';
         DOM.handsfreeStatePill.className = 'handsfree-status-pill on';
         DOM.handsfreeStatePill.textContent = 'MIC ON';
         DOM.recordingBar.classList.remove('active');
@@ -247,17 +261,18 @@
         DOM.mainStatusDot.className = 'status-indicator-dot listening';
         DOM.mainStatusTag.textContent = 'Wake Detected';
         DOM.presenceStateTitle.textContent = '“Haan Rocky, bolo”';
-        DOM.presenceStateDesc.textContent = 'Acknowledging wake word. Listening starts in a moment...';
+        DOM.presenceStateDesc.textContent = 'Acknowledging wake word. Question listening starts immediately...';
         DOM.btnToggleHandsfree.className = 'btn-handsfree listening';
         DOM.handsfreeStatePill.className = 'handsfree-status-pill listening';
         DOM.handsfreeStatePill.textContent = 'WAKE';
         break;
 
       case 'listening':
+      case 'waiting_for_question':
         DOM.mainStatusDot.className = 'status-indicator-dot listening';
-        DOM.mainStatusTag.textContent = 'Listening to Question';
-        DOM.presenceStateTitle.textContent = 'Listening...';
-        DOM.presenceStateDesc.textContent = extraData.message || 'Voice Activity Detection active. Boliye apna question...';
+        DOM.mainStatusTag.textContent = 'Listening…';
+        DOM.presenceStateTitle.textContent = 'Listening…';
+        DOM.presenceStateDesc.textContent = extraData.message || 'Boliye apna question...';
         DOM.btnToggleHandsfree.className = 'btn-handsfree listening';
         DOM.handsfreeStatePill.className = 'handsfree-status-pill listening';
         DOM.handsfreeStatePill.textContent = 'LISTENING';
@@ -265,9 +280,9 @@
 
       case 'recording':
         DOM.mainStatusDot.className = 'status-indicator-dot listening';
-        DOM.mainStatusTag.textContent = 'Speech In Progress';
-        DOM.presenceStateTitle.textContent = 'Recording Speech';
-        DOM.presenceStateDesc.textContent = 'Microphone capturing speech. Stop speaking when finished.';
+        DOM.mainStatusTag.textContent = 'Listening…';
+        DOM.presenceStateTitle.textContent = 'Listening…';
+        DOM.presenceStateDesc.textContent = 'Microphone capturing question. Stop speaking when finished.';
         DOM.btnToggleHandsfree.className = 'btn-handsfree listening';
         DOM.handsfreeStatePill.className = 'handsfree-status-pill listening';
         DOM.handsfreeStatePill.textContent = 'RECORDING';
@@ -279,9 +294,9 @@
 
       case 'transcribing':
         DOM.mainStatusDot.className = 'status-indicator-dot busy';
-        DOM.mainStatusTag.textContent = 'Transcribing';
-        DOM.presenceStateTitle.textContent = 'Transcribing Speech...';
-        DOM.presenceStateDesc.textContent = `Groq Whisper STT (${AppState.sttModel || 'turbo'}) processing audio...`;
+        DOM.mainStatusTag.textContent = 'Transcribing…';
+        DOM.presenceStateTitle.textContent = 'Transcribing…';
+        DOM.presenceStateDesc.textContent = `Groq Whisper STT (${AppState.sttModel || 'turbo'}) transcribing audio...`;
         DOM.recordingBar.classList.remove('active');
         break;
 
@@ -300,25 +315,26 @@
       case 'thinking':
       case 'generating':
         DOM.mainStatusDot.className = 'status-indicator-dot busy';
-        DOM.mainStatusTag.textContent = 'Thinking';
-        DOM.presenceStateTitle.textContent = 'NEHA is thinking...';
-        DOM.presenceStateDesc.textContent = `Groq Llama-3 (${AppState.activeModel}) generating response...`;
+        DOM.mainStatusTag.textContent = 'Thinking…';
+        DOM.presenceStateTitle.textContent = 'Thinking…';
+        DOM.presenceStateDesc.textContent = `Groq Llama-3 (${AppState.activeModel || 'versatile'}) generating answer...`;
         break;
 
       case 'speaking':
         DOM.mainStatusDot.className = 'status-indicator-dot busy';
-        DOM.mainStatusTag.textContent = 'Speaking';
-        DOM.presenceStateTitle.textContent = 'Speaking Response';
+        DOM.mainStatusTag.textContent = 'Speaking…';
+        DOM.presenceStateTitle.textContent = 'Speaking…';
         DOM.presenceStateDesc.textContent = AppState.ttsProvider === 'sarvam'
-          ? `Sarvam AI Bulbul (${AppState.sarvamVoice}) speech playback...`
-          : 'Local SAPI5 speech playback...';
+          ? `Sarvam AI Bulbul (${AppState.sarvamVoice}) speaking answer...`
+          : 'Local SAPI5 speaking answer...';
         break;
 
       case 'follow_up':
+      case 'waiting_for_followup':
         DOM.mainStatusDot.className = 'status-indicator-dot listening';
-        DOM.mainStatusTag.textContent = 'Follow-Up Window';
-        DOM.presenceStateTitle.textContent = 'Listening for Follow-Up...';
-        DOM.presenceStateDesc.textContent = extraData.message || 'Boliye agar koi follow-up sawaal hai, ya shaant rahein to return to wake waiting.';
+        DOM.mainStatusTag.textContent = 'Ready for your next question.';
+        DOM.presenceStateTitle.textContent = 'Ready for your next question.';
+        DOM.presenceStateDesc.textContent = extraData.message || 'Boliye apna follow-up question, ya “Bas NEHA” kehkar stop karein.';
         DOM.btnToggleHandsfree.className = 'btn-handsfree active';
         DOM.handsfreeStatePill.className = 'handsfree-status-pill listening';
         DOM.handsfreeStatePill.textContent = 'FOLLOW-UP';
@@ -327,7 +343,7 @@
       case 'error':
         DOM.mainStatusDot.className = 'status-indicator-dot';
         DOM.mainStatusTag.textContent = 'Notice';
-        DOM.presenceStateTitle.textContent = 'NEHA Notice';
+        DOM.presenceStateTitle.textContent = 'Notice';
         DOM.presenceStateDesc.textContent = extraData.error || extraData.notice || 'An error occurred.';
         if (extraData.error) showToast(extraData.error, 'error');
         break;
@@ -432,10 +448,19 @@
 
       case 'user_message':
         appendChatMessage('user', data.content, { source: data.source });
+        if (data.source === 'voice_handsfree') {
+          DOM.presenceStateDesc.textContent = `You: “${data.content}”`;
+        }
         break;
 
       case 'response_received':
         appendChatMessage('assistant', data.content, { is_error: data.is_error });
+        if (data.is_error) {
+          showToast(data.content, 'error');
+        } else {
+          const preview = data.content.length > 90 ? data.content.slice(0, 87) + '…' : data.content;
+          DOM.presenceStateDesc.textContent = `NEHA: ${preview}`;
+        }
         break;
 
       case 'conversation_cleared':
@@ -480,19 +505,33 @@
       // Populate Settings Diagnostics
       DOM.diagChatModel.textContent = state.active_model || 'llama-3.3-70b-versatile';
       DOM.diagSttModel.textContent = `Whisper (${state.stt_model || 'whisper-large-v3-turbo'})`;
+      DOM.headerProviderPill.textContent = state.tts_provider === 'sarvam' ? 'Sarvam Bulbul' : 'Local SAPI5';
       DOM.diagSarvamVoice.textContent = state.sarvam_voice || 'neha';
-      DOM.diagWakeStatus.textContent = AppState.wakeWordStatus.configured ? 'Configured (Local)' : 'Setup Required';
+      DOM.diagWakeStatus.textContent = AppState.wakeWordStatus.configured ? 'Configured (Vosk Offline)' : 'Setup Required';
 
       // Setting Inputs
       DOM.settingVoiceEnabled.checked = state.voice_enabled;
       DOM.settingTtsProvider.value = state.tts_provider;
       DOM.settingVadSilence.value = AppState.vadSettings.silence_duration || 1.3;
       DOM.valVadSilence.textContent = `${DOM.settingVadSilence.value}s`;
-      DOM.settingVadFollowup.value = AppState.vadSettings.follow_up_timeout || 4.5;
+      DOM.settingVadFollowup.value = AppState.vadSettings.follow_up_timeout || 15.0;
       DOM.valVadFollowup.textContent = `${DOM.settingVadFollowup.value}s`;
 
-      // Set initial state
-      setApplicationState(state.state || (AppState.handsfreeActive ? 'waiting_for_wake' : 'hands_free_off'));
+      // Check saved handsfree preference:
+      const savedHandsFree = localStorage.getItem('neha_handsfree_enabled');
+      const shouldAutoLaunch = (savedHandsFree === 'true') || state.handsfree_active;
+
+      if (shouldAutoLaunch && !state.handsfree_active && AppState.wakeWordStatus.configured) {
+        window.pywebview.api.toggle_handsfree(true).then(res => {
+          if (res.status === 'ok') {
+            AppState.handsfreeActive = true;
+            setApplicationState('waiting_for_wake');
+          }
+        }).catch(() => {});
+      } else {
+        // Set initial state
+        setApplicationState(state.state || (AppState.handsfreeActive ? 'waiting_for_wake' : 'hands_free_off'));
+      }
 
       // Populate Microphone Devices
       populateMicDevices();
@@ -542,9 +581,10 @@
     window.pywebview.api.toggle_handsfree(shouldEnable).then(res => {
       if (res.status === 'ok') {
         AppState.handsfreeActive = shouldEnable;
+        localStorage.setItem('neha_handsfree_enabled', shouldEnable ? 'true' : 'false');
         showToast(shouldEnable ? 'Hands-free mode enabled.' : 'Hands-free mode disabled.', 'notice');
       } else {
-        // Missing configuration (AccessKey or .ppn model) -> Display Setup Modal
+        // Missing configuration (Vosk model missing) -> Display Setup Modal
         DOM.wakeSetupModal.classList.add('active');
       }
     }).catch(err => {
@@ -654,13 +694,6 @@
 
   DOM.btnWakeSetupOk.addEventListener('click', () => {
     DOM.wakeSetupModal.classList.remove('active');
-  });
-
-  DOM.linkPicovoiceConsole.addEventListener('click', (e) => {
-    e.preventDefault();
-    if (window.pywebview && window.pywebview.api) {
-      window.pywebview.api.open_external_url('https://console.picovoice.ai/');
-    }
   });
 
   // Settings Dynamic Input Handlers

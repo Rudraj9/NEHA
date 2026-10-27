@@ -377,51 +377,61 @@ NEHA features a futuristic, hands-free voice experience centered around a lumino
 2. Say: **“Hi NEHA”**.
 3. The orb pulses with a vivid activation aura.
 4. NEHA immediately acknowledges: **“Haan Rocky, bolo.”** (blocking, pre-cached audio, zero LLM calls).
-5. Voice Activity Detection (VAD) opens with pre-roll buffering and captures your question naturally.
-6. Recording ends automatically when you finish speaking.
+5. Voice Activity Detection (VAD) opens with pre-roll buffering and captures your question naturally (Initial timeout: 10.0s, Silence duration: ~1.3s, Max duration: 30.0s).
+6. Recording ends automatically when you finish speaking and submits transcript without confirmation.
 7. Audio is transcribed via Whisper and sent through the Groq conversation flow.
 8. NEHA speaks its response using Sarvam Bulbul or local SAPI5.
-9. A short follow-up listening window opens (default: 4.5s). If you ask another question, it continues the conversation; if you remain silent, it returns to waiting for “Hi NEHA” without making any cloud calls.
+9. A follow-up listening window opens automatically (default: 15.0s). You can continue speaking without repeating the wake phrase.
+10. **Spoken Stop Commands**: Saying standalone “Bas NEHA” or “Stop listening” (or Hindi “बस नेहा”) ends the active conversation immediately and returns to waiting for “Hi NEHA” without making any LLM call. If you remain silent until the follow-up timeout (15s) expires, it quietly returns to waiting for “Hi NEHA” without cloud calls.
 
 ### Audio Stream Ownership & Safety
 - **Single Coordinated Owner**: Wake-word spotter and microphone recording stream never run concurrently.
 - **Echo Suppression**: Microphone capture is strictly paused and closed while NEHA is acknowledging, generating, or speaking answers.
 - **Pre-Roll Audio Preservation**: A 450ms circular ring buffer ensures the opening syllables/words of the question are never clipped.
+- **Spoken Stop Command Isolation**: Normalized standalone matching ensures queries containing the words (e.g. “What does stop listening mean?”) remain normal chat questions.
 - **Debounce Protection**: Wake detection applies a cooldown to avoid double triggers.
 
-### Picovoice Porcupine Setup for "Hi NEHA"
-Local wake-word detection runs on-device using Picovoice Porcupine (Windows x86_64). Because "Hi NEHA" is a custom keyword, it requires:
-1. **Picovoice AccessKey**: Sign up for free at [https://console.picovoice.ai/](https://console.picovoice.ai/) and copy your AccessKey.
-2. **Custom Model File**:
-   - Go to *Porcupine > Custom Wake Word*.
-   - Type keyword: `Hi Neha`.
-   - Select Platform: **Windows**.
-   - Download the generated `.ppn` model file (e.g. `Hi-Neha_en_windows_v3_0_0.ppn`).
-3. **Configure `.env`**:
-   ```env
-   PICOVOICE_ACCESS_KEY=your_picovoice_access_key
-   WAKE_WORD_MODEL_PATH=path/to/Hi-Neha_en_windows_v3_0_0.ppn
+### Local Vosk Setup for "Hi NEHA" (100% Local & Free)
+Local wake-word detection runs on-device using Vosk (Kaldi-based offline speech recognizer under Apache 2.0).
+It requires **zero subscriptions, zero accounts, and zero API keys**.
+
+1. **Download Local Model**:
+   Download the small, lightweight English acoustic model (~40 MB zip, extracts to ~100 MB):
+   [https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip](https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip)
+2. **Extract to `models/` Directory**:
+   Extract the archive so that the folder exists at:
+   `models/vosk-model-small-en-us-0.15/`
+3. **Validate with Standalone Diagnostic Tool**:
+   Run the hardware and vocabulary verification script:
+   ```powershell
+   .\.venv\Scripts\python.exe tools/test_vosk_wake.py --grammar --show-partials
    ```
-*Note: If unconfigured, the UI clearly displays a setup checklist modal when Hands-Free is clicked, and manual Click-to-Talk remains fully operational.*
+   Say "Hi NEHA" into your microphone to verify detection before launching the desktop application.
+4. **Configuration in `.env` (Optional)**:
+   ```env
+   VOSK_MODEL_PATH=models/vosk-model-small-en-us-0.15
+   WAKE_WORD_COOLDOWN=2.0
+   HANDS_FREE_ENABLED=false
+   ```
+*Note: If unconfigured or the model folder is missing, the UI clearly displays "Setup required" and opens the local model setup checklist modal when Hands-Free is clicked.*
 
 ### Desktop Launch & Verification
 ```powershell
 # Launch Desktop UI
 .\.venv\Scripts\python.exe desktop.py
 
-# Run Automated Test Suite (39 tests)
+# Run Automated Test Suite
 .\.venv\Scripts\python.exe -m unittest discover -s . -p "test_*.py"
 ```
 
 ### Manual Verification Checklist (Microphone & Headset)
-1. **Click-to-Talk Fallback**: Click the circular mic button, speak a question, and verify transcript review or response.
-2. **Hands-Free Setup Modal**: With missing `.ppn` model, click "Enable Hands-Free" and verify the setup checklist appears cleanly.
-3. **Hands-Free Wake Word**: Configure keys in `.env`, enable Hands-Free, verify the indicator changes to green "MIC ON (LISTENING)". Say *"Hi NEHA"*, verify acknowledgment *"Haan Rocky, bolo"*, and verify immediate listening.
-4. **Endpointing (VAD)**: Speak naturally with a normal short pause; verify it does not cut you off early. Finish sentence, verify recording ends after ~1.3s of silence.
-5. **Follow-Up Multi-Turn**: After NEHA answers, wait for the follow-up window (blue indicator). Ask another question immediately without saying "Hi NEHA". Verify it captures and answers seamlessly.
-6. **Chat History Drawer**: Click "Chat History" to view the slide-out drawer. Verify past user questions and assistant answers are visible. Type a question and click Send.
-7. **Stop Speech**: While NEHA is speaking, click the Stop Speech button. Verify audio halts immediately and returns safely to wake waiting.
-8. **Disable Hands-Free**: Click "Hands-Free Active" toggle; verify it turns OFF immediately and releases all audio hardware.
+1. **Saying “Hi NEHA”**: Say “Hi NEHA”; verify orb activates and NEHA immediately says “Haan Rocky, bolo.”
+2. **Asking a Question After Acknowledgment**: After acknowledgment finishes speaking, speak your question; verify automatic endpointing and answer generation.
+3. **Multi-Turn Follow-Up Without Wake Word**: After NEHA finishes speaking, wait for “Ready for your next question.” Speak two follow-up questions in succession without repeating “Hi NEHA”.
+4. **Saying “Bas NEHA” / “Stop listening”**: During active listening or follow-up, say “Bas NEHA”; verify active conversation ends immediately and returns to “Say Hi NEHA.” without an LLM chat turn.
+5. **Reactivating with “Hi NEHA”**: Say “Hi NEHA” again; verify it awakens with acknowledgment and accepts a new question.
+6. **Inactivity Silence Timeout**: In follow-up window, remain silent for 15 seconds; verify it returns quietly to “Say Hi NEHA.” without cloud API calls.
+7. **Turning Mic OFF**: Click Hands-Free toggle to turn it OFF; verify microphone capture is completely closed and no further wake activation occurs.
 
 ---
 

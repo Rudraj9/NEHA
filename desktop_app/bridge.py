@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import threading
+import time
 import webbrowser
 from typing import Any, Dict, List, Optional
 
@@ -59,6 +60,13 @@ class DesktopBridge:
             on_user_transcript=self._on_handsfree_transcript,
             on_assistant_turn=self._on_handsfree_turn,
         )
+
+        # Check saved startup hands-free preference
+        auto_handsfree = os.environ.get("HANDS_FREE_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+        if auto_handsfree:
+            avail = voice.check_wake_word_availability()
+            if avail.get("available"):
+                self._handsfree.start()
 
     def set_window(self, window: Any) -> None:
         """Sets the pywebview Window reference for JS event dispatch."""
@@ -113,16 +121,23 @@ class DesktopBridge:
 
     def _on_handsfree_turn(self, clean_text: str) -> None:
         """Executes LLM inference and spoken answer for hands-free speech turn."""
-        gen = self._conversation_generation
-        if gen != self._conversation_generation or self._is_shutting_down:
+        if not self._handsfree.is_active() or self._is_shutting_down:
             return
+
+        gen = self._conversation_generation
+        t0 = time.time()
+        print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree LLM] Querying Groq chat for user input ({len(clean_text)} chars)...", flush=True)
 
         try:
             response = get_response(clean_text)
+            llm_dur = time.time() - t0
+            print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree LLM] Response received in {llm_dur:.2f}s ({len(response)} chars)", flush=True)
         except Exception as e:
+            llm_dur = time.time() - t0
             response = f"[Unexpected Error]: Chat model communication issue: {type(e).__name__}"
+            print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree LLM] LLM Error in {llm_dur:.2f}s: {e}", flush=True)
 
-        if gen != self._conversation_generation or self._is_shutting_down:
+        if gen != self._conversation_generation or not self._handsfree.is_active() or self._is_shutting_down:
             return
 
         is_err = is_error_response(response)
@@ -132,9 +147,9 @@ class DesktopBridge:
             "is_error": is_err,
         })
 
-        if not is_err and voice.is_voice_enabled():
+        if not is_err and voice.is_voice_enabled() and self._handsfree.is_active():
             self._set_state(voice.HandsFreeState.SPEAKING.value, {
-                "message": "Speaking response...",
+                "message": "Speaking…",
                 "mic_active": False,
             })
             # Windows SAPI5 COM initialization on worker thread
@@ -144,8 +159,12 @@ class DesktopBridge:
             except Exception:
                 pass
 
+            t_speak = time.time()
+            provider = voice.get_active_provider()
+            print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree TTS] Speaking response via {provider} ({len(response)} chars)...", flush=True)
             try:
                 voice.speak(response)
+                print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree TTS] Speech playback finished in {time.time() - t_speak:.2f}s", flush=True)
             finally:
                 try:
                     import pythoncom
@@ -169,11 +188,11 @@ class DesktopBridge:
         wake_status = voice.check_wake_word_availability()
 
         vad_settings = {
-            "speech_start_timeout": voice.get_vad_setting("speech_start_timeout", 6.0),
+            "speech_start_timeout": voice.get_vad_setting("speech_start_timeout", 10.0),
+            "follow_up_timeout": voice.get_vad_setting("follow_up_timeout", 15.0),
             "silence_duration": voice.get_vad_setting("silence_duration", 1.3),
             "min_speech_duration": voice.get_vad_setting("min_speech_duration", 0.45),
-            "max_utterance_duration": voice.get_vad_setting("max_utterance_duration", 20.0),
-            "follow_up_timeout": voice.get_vad_setting("follow_up_timeout", 4.5),
+            "max_utterance_duration": voice.get_vad_setting("max_utterance_duration", 30.0),
         }
 
         return {
@@ -203,7 +222,7 @@ class DesktopBridge:
     def toggle_handsfree(self, enable: bool) -> Dict[str, Any]:
         """
         Enables or disables hands-free wake-word listening.
-        If enabling without proper setup, returns actionable failure checklist.
+        If enabling without proper setup, sets state to setup_required and returns actionable checklist.
         """
         if enable:
             if voice.is_recording():
@@ -212,6 +231,11 @@ class DesktopBridge:
             success, message = self._handsfree.start()
             if not success:
                 status = voice.check_wake_word_availability()
+                self._set_state("setup_required", {
+                    "message": "Setup required",
+                    "checklist": status.get("checklist", []),
+                    "missing": status.get("missing", []),
+                })
                 return {
                     "status": "error",
                     "message": message,
@@ -220,14 +244,18 @@ class DesktopBridge:
                 }
             return {"status": "ok", "message": "Hands-free mode active."}
         else:
-            self._handsfree.stop()
-            self._set_state("hands_free_off", {"message": "Hands-free disabled."})
-            return {"status": "ok", "message": "Hands-free mode disabled."}
+            with self._lock:
+                self._conversation_generation += 1
+                self._handsfree.stop()
+                voice.stop_speech()
+                voice.cancel_recording()
+                self._set_state("hands_free_off", {"message": "Mic off."})
+                return {"status": "ok", "message": "Hands-free mode disabled."}
 
     def send_message(self, text: str) -> Dict[str, Any]:
         """
         Sends a typed user message into the Groq conversation flow.
-        Runs asynchronously on a background worker thread.
+        Coordinates with hands-free coordinator to prevent overlapping microphone turns.
         """
         clean_text = text.strip() if text else ""
         if not clean_text:
@@ -237,6 +265,11 @@ class DesktopBridge:
         if voice.is_speaking():
             voice.stop_speech()
             self._handsfree.interrupt_speech()
+
+        # Pause handsfree listening during typed request to prevent overlapping audio capture
+        was_handsfree = self._handsfree.is_active()
+        if was_handsfree:
+            self._handsfree.pause_for_external_turn()
 
         gen = self._conversation_generation
 
@@ -252,7 +285,7 @@ class DesktopBridge:
                 if gen != self._conversation_generation or self._is_shutting_down:
                     return
 
-                self._set_state("thinking")
+                self._set_state("generating", {"message": "Thinking…"})
                 try:
                     response = get_response(clean_text)
                 except Exception as e:
@@ -269,7 +302,7 @@ class DesktopBridge:
                 })
 
                 if not is_err and voice.is_voice_enabled():
-                    self._set_state("speaking")
+                    self._set_state("speaking", {"message": "Speaking…"})
                     try:
                         import pythoncom
                         pythoncom.CoInitialize()
@@ -286,13 +319,14 @@ class DesktopBridge:
                             pass
 
                 if gen == self._conversation_generation and not self._is_shutting_down:
-                    if self._handsfree.is_active():
+                    if was_handsfree and self._handsfree.is_active():
+                        self._handsfree.resume_after_external_turn()
                         self._set_state(voice.HandsFreeState.WAITING_FOR_WAKE.value, {
-                            "message": "Waiting for 'Hi NEHA'...",
+                            "message": "Say Hi NEHA.",
                             "mic_active": True,
                         })
                     else:
-                        self._set_state("idle")
+                        self._set_state("hands_free_off", {"message": "Mic off."})
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
@@ -312,13 +346,13 @@ class DesktopBridge:
         # If handsfree is active, pause it during manual recording
         was_handsfree = self._handsfree.is_active()
         if was_handsfree:
-            self._handsfree.stop()
+            self._handsfree.pause_for_external_turn()
 
         gen = self._conversation_generation
         duration = voice.get_recording_duration()
 
         def _record_worker():
-            self._set_state("recording", {"duration": duration})
+            self._set_state("recording", {"duration": duration, "message": "Listening…"})
 
             try:
                 wav_bytes, rms, is_silent = voice.record_audio(
@@ -326,26 +360,37 @@ class DesktopBridge:
                 )
             except Exception as err:
                 if gen == self._conversation_generation and not self._is_shutting_down:
-                    self._set_state("idle", {
-                        "error": f"Microphone error: {err}"
+                    self._set_state("hands_free_off" if not was_handsfree else voice.HandsFreeState.WAITING_FOR_WAKE.value, {
+                        "error": f"Microphone error: {err}",
+                        "message": "Say Hi NEHA." if was_handsfree else "Mic off.",
                     })
+                    if was_handsfree:
+                        self._handsfree.resume_after_external_turn()
                 return
 
             if gen != self._conversation_generation or self._is_shutting_down:
                 return
 
             if wav_bytes is None:
-                self._set_state("idle", {"notice": "Recording cancel kar di gayi."})
+                self._set_state("hands_free_off" if not was_handsfree else voice.HandsFreeState.WAITING_FOR_WAKE.value, {
+                    "notice": "Recording cancel kar di gayi.",
+                    "message": "Say Hi NEHA." if was_handsfree else "Mic off.",
+                })
+                if was_handsfree:
+                    self._handsfree.resume_after_external_turn()
                 return
 
             if is_silent or not wav_bytes:
                 thresh = voice.get_silence_threshold()
-                self._set_state("idle", {
-                    "notice": f"Audio bohot shaant tha ya aawaaz detect nahi hui (RMS: {rms:.1f} < {thresh:.1f})."
+                self._set_state("hands_free_off" if not was_handsfree else voice.HandsFreeState.WAITING_FOR_WAKE.value, {
+                    "notice": f"Audio bohot shaant tha ya aawaaz detect nahi hui (RMS: {rms:.1f} < {thresh:.1f}).",
+                    "message": "Say Hi NEHA." if was_handsfree else "Mic off.",
                 })
+                if was_handsfree:
+                    self._handsfree.resume_after_external_turn()
                 return
 
-            self._set_state("transcribing")
+            self._set_state("transcribing", {"message": "Transcribing…"})
             try:
                 success, transcript = voice.transcribe_audio(wav_bytes)
             except Exception as err:
@@ -356,12 +401,22 @@ class DesktopBridge:
                 return
 
             if not success:
-                self._set_state("idle", {"error": transcript})
+                self._set_state("hands_free_off" if not was_handsfree else voice.HandsFreeState.WAITING_FOR_WAKE.value, {
+                    "error": transcript,
+                    "message": "Say Hi NEHA." if was_handsfree else "Mic off.",
+                })
+                if was_handsfree:
+                    self._handsfree.resume_after_external_turn()
                 return
 
             clean_transcript = transcript.strip()
             if not clean_transcript:
-                self._set_state("idle", {"notice": "Koi shabdon ki pehchan nahi hui (empty transcript)."})
+                self._set_state("hands_free_off" if not was_handsfree else voice.HandsFreeState.WAITING_FOR_WAKE.value, {
+                    "notice": "Koi shabdon ki pehchan nahi hui (empty transcript).",
+                    "message": "Say Hi NEHA." if was_handsfree else "Mic off.",
+                })
+                if was_handsfree:
+                    self._handsfree.resume_after_external_turn()
                 return
 
             self._set_state("reviewing", {"transcript": clean_transcript})
@@ -385,7 +440,7 @@ class DesktopBridge:
         voice.stop_speech()
         self._handsfree.interrupt_speech()
         if not self._handsfree.is_active():
-            self._set_state("idle")
+            self._set_state("hands_free_off", {"message": "Mic off."})
         return {"status": "ok"}
 
     def new_conversation(self) -> Dict[str, Any]:
@@ -398,11 +453,11 @@ class DesktopBridge:
 
         if self._handsfree.is_active():
             self._set_state(voice.HandsFreeState.WAITING_FOR_WAKE.value, {
-                "message": "Waiting for 'Hi NEHA'...",
+                "message": "Say Hi NEHA.",
                 "mic_active": True,
             })
         else:
-            self._set_state("hands_free_off")
+            self._set_state("hands_free_off", {"message": "Mic off."})
 
         self._emit("conversation_cleared")
         return {"status": "ok"}

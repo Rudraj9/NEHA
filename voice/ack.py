@@ -102,37 +102,16 @@ def generate_local_chime_wav(sample_rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-def get_cached_ack_audio() -> Optional[bytes]:
+def get_cached_ack_audio() -> bytes:
     """
-    Retrieves or synthesizes the acknowledgment WAV audio for the active voice setup.
+    Retrieves or generates the local dual-tone acknowledgment WAV audio.
+    100% offline, zero network, zero billable API requests.
     """
-    provider = tts.get_active_provider()
-    voice_key = (
-        sarvam_tts.get_sarvam_voice()
-        if provider == tts.PROVIDER_SARVAM
-        else "local_sapi5"
-    )
-    cache_key = (provider, voice_key)
+    if "local_chime" in _ack_audio_cache:
+        return _ack_audio_cache["local_chime"]
 
-    if cache_key in _ack_audio_cache:
-        return _ack_audio_cache[cache_key]
-
-    wav_bytes = None
-    if provider == tts.PROVIDER_SARVAM:
-        # Check if Sarvam API key is configured
-        if sarvam_tts.get_sarvam_api_key():
-            try:
-                wav_bytes = sarvam_tts.synthesize_chunk(ACKNOWLEDGMENT_TEXT)
-            except Exception:
-                wav_bytes = None
-
-    if wav_bytes:
-        _ack_audio_cache[cache_key] = wav_bytes
-        return wav_bytes
-
-    # If Sarvam is unavailable or local is active, generate fallback local chime
     chime_bytes = generate_local_chime_wav()
-    _ack_audio_cache[cache_key] = chime_bytes
+    _ack_audio_cache["local_chime"] = chime_bytes
     return chime_bytes
 
 
@@ -141,6 +120,7 @@ def play_acknowledgment() -> bool:
     Plays the wake-word acknowledgment ("Haan Rocky, bolo" or activation chime).
     Guarantees blocking execution until playback completes so the microphone stream
     does not capture its own acknowledgment sound.
+    100% local, zero cloud dependencies.
     """
     if _custom_ack_player is not None:
         return _custom_ack_player()
@@ -151,7 +131,7 @@ def play_acknowledgment() -> bool:
 
     provider = tts.get_active_provider()
     if provider == tts.PROVIDER_LOCAL:
-        # pyttsx3 speaks synchronously
+        # Local pyttsx3 speaks synchronously
         try:
             return local_tts.speak_local(ACKNOWLEDGMENT_TEXT)
         except Exception:

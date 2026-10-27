@@ -63,6 +63,7 @@ from .ack import (
 from .handsfree import (
     HandsFreeCoordinator,
     HandsFreeState,
+    is_stop_command,
 )
 
 __all__ = [
@@ -113,4 +114,5 @@ __all__ = [
     # Hands-free Coordinator
     "HandsFreeCoordinator",
     "HandsFreeState",
+    "is_stop_command",
 ]

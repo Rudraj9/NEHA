@@ -18,3 +18,10 @@ __pycache__/
 # IDE and Editor folders
 .vscode/
 .idea/
+
+# Local models, keywords, and audio test artifacts
+models/
+*.ppn
+*.zip
+*.tar.gz
+*.wav

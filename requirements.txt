@@ -23,5 +23,5 @@ numpy>=1.26.0
 # Native Desktop application wrapper (EdgeChromium/WebView2)
 pywebview>=6.0.0
 
-# Local wake-word detection engine (Picovoice Porcupine for Windows)
-pvporcupine>=4.0.0
+# Local offline wake-word detection engine (Vosk Apache 2.0 speech recognizer)
+vosk>=0.3.45
