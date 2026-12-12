@@ -29,6 +29,8 @@ except ImportError:
 
 import requests
 
+from .language import detect_indic_language
+
 # API Defaults & Constants
 DEFAULT_SARVAM_ENDPOINT: str = "https://api.sarvam.ai/text-to-speech"
 DEFAULT_MODEL: str = "bulbul:v3"
@@ -60,8 +62,23 @@ def get_sarvam_voice() -> str:
 
 
 def get_sarvam_language() -> str:
-    """Returns the configured BCP-47 language code."""
-    return os.environ.get("SARVAM_TTS_LANGUAGE", DEFAULT_LANGUAGE).strip() or DEFAULT_LANGUAGE
+    """Returns the configured default BCP-47 language code (SARVAM_TTS_LANGUAGE, or legacy SARVAM_TTS_LANG)."""
+    value = os.environ.get("SARVAM_TTS_LANGUAGE", "").strip() or os.environ.get("SARVAM_TTS_LANG", "").strip()
+    return value or DEFAULT_LANGUAGE
+
+
+def is_auto_language_enabled() -> bool:
+    """Auto-select the voice language from the reply's script unless SARVAM_AUTO_LANGUAGE=false."""
+    return os.environ.get("SARVAM_AUTO_LANGUAGE", "true").strip().lower() not in ("false", "0", "no", "off")
+
+
+def resolve_language_for_text(text: str) -> str:
+    """Picks the Sarvam language for a chunk: detected Indian script, else configured default."""
+    if is_auto_language_enabled():
+        detected = detect_indic_language(text)
+        if detected:
+            return detected
+    return get_sarvam_language()
 
 
 def get_sarvam_pace() -> float:
@@ -237,7 +254,7 @@ def synthesize_chunk(text: str) -> Optional[bytes]:
 
     model = get_sarvam_model()
     voice = get_sarvam_voice()
-    language = get_sarvam_language()
+    language = resolve_language_for_text(text)
     pace = get_sarvam_pace()
 
     headers = {

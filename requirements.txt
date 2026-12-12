@@ -25,3 +25,7 @@ pywebview>=6.0.0
 
 # Local offline wake-word detection engine (Vosk Apache 2.0 speech recognizer)
 vosk>=0.3.45
+
+# Hand-gesture control (webcam, 100% local). Optional: NEHA runs without these.
+mediapipe>=0.10.30
+opencv-python>=4.9.0

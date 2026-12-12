@@ -82,13 +82,14 @@ def launch_native_window() -> None:
     url = index_file.resolve().as_uri()
 
     window = webview.create_window(
-        title="NEHA — Your Personal AI Companion",
+        title="NEHA — Holographic AI Co-Pilot",
         url=url,
         js_api=bridge,
         width=1280,
         height=800,
+        maximized=True,  # always fits the screen at any display scaling
         min_size=(800, 600),
-        background_color="#050811",
+        background_color="#01050b",
         text_select=True,
     )
 

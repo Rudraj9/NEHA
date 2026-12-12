@@ -19,6 +19,9 @@ Features:
 - Clean COM initialization for local SAPI5 worker threads.
 - Comprehensive session-only settings management without touching .env.
 - Security boundary: External links are handed to the system default browser.
+- Gesture control: webcam hand gestures (MediaPipe, 100% local) forwarded to the UI.
+- Tool actions: every NEHA ability call (open app, timer, memory...) is surfaced to the UI.
+- Timers: finished timers are announced in the UI and spoken aloud.
 """
 
 import json
@@ -35,7 +38,11 @@ from assistant.brain import (
     clear_history,
     get_configured_model,
     is_error_response,
+    spoken_notice_for_error,
 )
+from assistant import memory as neha_memory
+from assistant import tools as neha_tools
+import vision
 import voice
 
 logger = logging.getLogger("neha_desktop_bridge")
@@ -61,6 +68,16 @@ class DesktopBridge:
             on_assistant_turn=self._on_handsfree_turn,
         )
 
+        # Gesture control (webcam) - off until the user enables it
+        self._gestures = vision.GestureController(
+            on_gesture=self._on_gesture,
+            on_status=self._on_gesture_status,
+        )
+
+        # Surface tool actions and timer alarms to the UI
+        neha_tools.set_action_listener(self._on_tool_action)
+        neha_tools.set_timer_notifier(self._on_timer_done)
+
         # Check saved startup hands-free preference
         auto_handsfree = os.environ.get("HANDS_FREE_ENABLED", "false").strip().lower() in ("true", "1", "yes")
         if auto_handsfree:
@@ -77,6 +94,8 @@ class DesktopBridge:
         self._is_shutting_down = True
         self._conversation_generation += 1
         self._handsfree.stop()
+        self._gestures.stop()
+        neha_tools.cancel_all_timers()
         voice.stop_speech()
         voice.cancel_recording()
 
@@ -147,7 +166,8 @@ class DesktopBridge:
             "is_error": is_err,
         })
 
-        if not is_err and voice.is_voice_enabled() and self._handsfree.is_active():
+        speech = spoken_notice_for_error(response) if is_err else response
+        if speech and voice.is_voice_enabled() and self._handsfree.is_active():
             self._set_state(voice.HandsFreeState.SPEAKING.value, {
                 "message": "Speaking…",
                 "mic_active": False,
@@ -163,7 +183,7 @@ class DesktopBridge:
             provider = voice.get_active_provider()
             print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree TTS] Speaking response via {provider} ({len(response)} chars)...", flush=True)
             try:
-                voice.speak(response)
+                voice.speak(speech)
                 print(f"[{time.strftime('%H:%M:%S')}] [Diag:HandsFree TTS] Speech playback finished in {time.time() - t_speak:.2f}s", flush=True)
             finally:
                 try:
@@ -171,6 +191,49 @@ class DesktopBridge:
                     pythoncom.CoUninitialize()
                 except Exception:
                     pass
+
+    # --------------------------------------------------------------------------
+    # Gesture, Tool-Action & Timer Callbacks
+    # --------------------------------------------------------------------------
+
+    def _on_gesture(self, gesture: str, action: str, score: float) -> None:
+        """Forwards a stable gesture to the UI, which maps it to an action based on current state."""
+        self._emit("gesture", {
+            "gesture": gesture,
+            "action": action,
+            "emoji": vision.GESTURE_EMOJI.get(gesture, ""),
+            "score": round(score, 2),
+        })
+
+    def _on_gesture_status(self, status: str, extra: Dict[str, Any]) -> None:
+        self._emit("gesture_status", {"status": status, **extra})
+
+    def _on_tool_action(self, event: Dict[str, Any]) -> None:
+        self._emit("action", {"tool": event.get("tool"), "ok": event.get("ok"), "summary": event.get("summary")})
+
+    def _on_timer_done(self, message: str) -> None:
+        """Announces a finished timer in the UI and speaks it (pausing hands-free mic meanwhile)."""
+        self._emit("timer_done", {"message": message})
+        if self._is_shutting_down or not voice.is_voice_enabled() or voice.is_speaking() or voice.is_recording():
+            return
+        was_handsfree = self._handsfree.is_active()
+        if was_handsfree:
+            self._handsfree.pause_for_external_turn()
+        try:
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+            except Exception:
+                pass
+            voice.speak(message)
+        finally:
+            try:
+                import pythoncom
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+            if was_handsfree and self._handsfree.is_active():
+                self._handsfree.resume_after_external_turn()
 
     # --------------------------------------------------------------------------
     # Public Bridge Methods (Callable from JavaScript)
@@ -213,7 +276,39 @@ class DesktopBridge:
             "handsfree_active": self._handsfree.is_active(),
             "wake_word_status": wake_status,
             "vad_settings": vad_settings,
+            "gestures_active": self._gestures.is_active(),
+            "gesture_status": vision.check_gesture_availability(),
+            "tools": neha_tools.get_tool_names(),
+            "memory_count": len(neha_memory.list_facts()),
         }
+
+    def get_hud_status(self) -> Dict[str, Any]:
+        """Live data for the hologram HUD panels (polled by the UI every few seconds)."""
+        return {
+            "system": neha_tools.system_status_snapshot(),
+            "timers": neha_tools.timers_snapshot(),
+            "memory_count": len(neha_memory.list_facts()),
+            "gestures_active": self._gestures.is_active(),
+            "model": get_configured_model(),
+            "tts_provider": voice.get_active_provider(),
+            "voice_enabled": voice.is_voice_enabled(),
+        }
+
+    def toggle_gestures(self, enable: bool) -> Dict[str, Any]:
+        """Turns webcam hand-gesture control on or off."""
+        if enable:
+            ok, message = self._gestures.start()
+            return {"status": "ok" if ok else "error", "message": message}
+        self._gestures.stop()
+        return {"status": "ok", "message": "Gesture control off."}
+
+    def get_memories(self) -> List[Dict[str, Any]]:
+        """Returns NEHA's long-term memory facts."""
+        return neha_memory.list_facts()
+
+    def forget_memory(self, query: str) -> Dict[str, Any]:
+        removed = neha_memory.forget(str(query))
+        return {"status": "ok" if removed else "error", "removed": removed}
 
     def check_wake_word_config(self) -> Dict[str, Any]:
         """Explicit check for wake-word configuration and setup readiness."""
@@ -301,7 +396,8 @@ class DesktopBridge:
                     "is_error": is_err,
                 })
 
-                if not is_err and voice.is_voice_enabled():
+                speech = spoken_notice_for_error(response) if is_err else response
+                if speech and voice.is_voice_enabled():
                     self._set_state("speaking", {"message": "Speaking…"})
                     try:
                         import pythoncom
@@ -310,7 +406,7 @@ class DesktopBridge:
                         pass
 
                     try:
-                        voice.speak(response)
+                        voice.speak(speech)
                     finally:
                         try:
                             import pythoncom

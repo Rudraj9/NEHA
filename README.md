@@ -15,7 +15,7 @@ Key architectural characteristics:
 - **Dual Text-to-Speech Architecture**:
   - **Sarvam AI Bulbul (Primary / Cloud)**: Generates natural, fluent Indian voice synthesis with native Hindi and code-mixed Hinglish pronunciation.
   - **Windows SAPI5 (Offline Fallback)**: Delivers offline speech synthesis via `pyttsx3` when internet access is unavailable or offline operation is explicitly chosen.
-- **Scoped Operational Boundaries**: NEHA is strictly a conversational assistant. It opens the microphone only when `/listen` is explicitly invoked (never at startup or continuously), does not run background keyboard hooks, and does not execute recognized spoken words as terminal commands.
+- **Scoped Operational Boundaries**: NEHA acts only through a fixed set of safe tools (see section 12): it never runs shell commands or arbitrary code, opens apps only from an allowlist, and reads files only inside the lab folder. The microphone and webcam are used only when you switch them on.
 
 ---
 
@@ -435,7 +435,57 @@ It requires **zero subscriptions, zero accounts, and zero API keys**.
 
 ---
 
-## 12. Author & License
+## 12. Jarvis Mode: Abilities, Memory, Multilingual & Gestures
+
+NEHA is now a personal assistant, lab partner and co-pilot: she can *do* things, remember you across restarts, talk in your language, and respond to hand gestures.
+
+### Abilities (Groq tool calling)
+The model decides when to call these tools (`assistant/tools.py`). Each action shows up as a ⚡ toast in the desktop app or a `[⚡ ...]` line in the terminal.
+
+| Ask NEHA… | Tool |
+|---|---|
+| "23.7 guna 41.9?", "period of a 1 m pendulum?" | `calculate` (exact; safe AST evaluator, no code execution) |
+| "Yaad rakhna ki mera lab Friday ko hai" / "woh bhool jao" | `remember` / `forget` (saved to `data/memory.json`) |
+| "YouTube kholo", "docs.python.org kholo" | `open_website` (http/https only) |
+| "YouTube pe Ohm's law search karo" | `web_search` (google, youtube, wikipedia, github, stackoverflow, scholar) |
+| "Notepad / VS Code / calculator khol do" | `open_app` (fixed allowlist only) |
+| "Battery kitni hai?" | `system_status` (battery, RAM, disk, uptime) |
+| "10 minute ka timer, titration" | `set_timer` / `list_timers` / `cancel_timer` (NEHA announces aloud) |
+| "Note karo: R1 = 218 ohm" / "last lab notes padho" | `add_lab_note` / `read_lab_notes` (`data/lab_notebook.md`) |
+| "Lab folder mein kya hai?" / "readings.csv analyse karo" | `list_lab_files` / `read_lab_file` (read-only, sandboxed to `LAB_DIR`) |
+
+Terminal extras: `/memory` lists what NEHA remembers, `/forget <id or text>` deletes it. Set `NEHA_TOOLS_ENABLED=false` to go back to chat-only.
+
+### Multilingual
+- **Speech-to-text**: Whisper auto-detects the spoken language (leave `GROQ_STT_LANGUAGE` empty).
+- **Replies**: NEHA answers in the language *and script* you used: Roman Hinglish stays Roman, Tamil gets Tamil script, Spanish gets Spanish.
+- **Voice**: with Sarvam, the voice language is picked automatically from the reply's script (hi, bn, ta, te, kn, ml, gu, pa, od). Set `SARVAM_AUTO_LANGUAGE=false` to always use `SARVAM_TTS_LANGUAGE`. Local SAPI5 can only speak languages that have a Windows voice installed.
+
+### Hand Gestures (desktop app)
+Click the ✋ button next to the mic. The webcam is processed locally by MediaPipe and frames are never saved or uploaded.
+
+| Gesture | Action |
+|---|---|
+| 👍 Thumb up | Start listening; when the transcript review card is open, **send** it |
+| ✋ Open palm | Stop NEHA speaking (or finish recording) |
+| 👎 Thumb down | Discard the transcript / cancel recording |
+| ✌️ Victory | Mute / unmute voice replies |
+| ☝️ Pointing up | Open / close the chat drawer |
+
+A gesture fires once after being held steady for ~⅓ s; lower your hand to repeat it. Tune with `GESTURE_HOLD_FRAMES`, `GESTURE_MIN_SCORE`, `GESTURE_COOLDOWN`, `GESTURE_CAMERA_INDEX`. The gesture model (`models/gesture_recognizer.task`, ~8 MB) downloads automatically on first use. Check your camera with:
+
+```powershell
+.venv\Scripts\python.exe tools\test_gestures.py
+```
+
+### Tests
+```powershell
+.venv\Scripts\python.exe -m unittest test_abilities test_desktop_bridge test_voice_input test_handsfree
+```
+
+---
+
+## 13. Author & License
 
 - **Author**: Rudra Narayan Jena
 - **License**: All rights reserved.

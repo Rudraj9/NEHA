@@ -346,7 +346,14 @@ class TestDesktopBridgeCoordination(unittest.TestCase):
         self.assertEqual(state["vad_settings"]["speech_start_timeout"], 10.0)
         self.assertEqual(state["vad_settings"]["follow_up_timeout"], 15.0)
         self.assertEqual(state["vad_settings"]["max_utterance_duration"], 30.0)
-        self.assertEqual(state["tts_provider"], "local")
+        # State reports the active provider (whatever the user's .env selected) ...
+        import voice.tts as tts_module
+        self.assertEqual(state["tts_provider"], tts_module.get_active_provider())
+        # ... and with no TTS_PROVIDER configured, the built-in default is the free local voice.
+        from unittest.mock import patch
+        import os
+        with patch.dict(os.environ, {"TTS_PROVIDER": ""}):
+            self.assertEqual(tts_module._get_default_provider(), "local")
 
     def test_toggle_handsfree_unconfigured_sets_setup_required(self):
         """Verifies toggle returns error and transitions state to setup_required."""

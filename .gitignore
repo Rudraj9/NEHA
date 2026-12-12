@@ -25,3 +25,6 @@ models/
 *.zip
 *.tar.gz
 *.wav
+
+# NEHA personal data (long-term memory, lab notebook, lab files)
+data/

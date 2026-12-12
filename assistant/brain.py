@@ -10,8 +10,12 @@ Features:
 - Graceful error handling for authentication, rate limits, timeouts, and network issues.
 - Clean isolation: Failed requests never leave incomplete turns in conversation history.
 - Reset support via clear_history().
+- Tool calling ("abilities"): the model can call the safe tools in assistant/tools.py
+  for up to MAX_TOOL_ROUNDS rounds before giving its final answer.
+- Long-term memory (assistant/memory.py) is injected into the system prompt.
 """
 
+import json
 import os
 from typing import Any, List, Dict, Optional, Tuple
 from dotenv import load_dotenv
@@ -21,12 +25,15 @@ from groq import (
     Groq,
     APIConnectionError,
     APIStatusError,
+    BadRequestError,
     RateLimitError,
     AuthenticationError,
     NotFoundError,
 )
 
-from .personality import SYSTEM_PROMPT
+from .personality import build_system_prompt
+from . import memory
+from . import tools
 
 # Load environment variables from local .env file (if present)
 load_dotenv()
@@ -36,6 +43,7 @@ DEFAULT_MODEL: str = "llama-3.3-70b-versatile"
 DEFAULT_TIMEOUT: float = 30.0  # seconds
 DEFAULT_MAX_RETRIES: int = 2
 DEFAULT_MAX_TURNS: int = 10  # 10 turns = 10 user + 10 assistant messages
+MAX_TOOL_ROUNDS: int = 5  # max model<->tool round trips per user message
 
 # In-memory session history (list of role/content dicts)
 # System prompt is prepended dynamically so it is always preserved.
@@ -48,6 +56,11 @@ _custom_client: Optional[Any] = None
 def get_configured_model() -> str:
     """Returns the configured model name from environment or default."""
     return os.environ.get("GROQ_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+
+
+def tools_enabled() -> bool:
+    """Tools are on unless NEHA_TOOLS_ENABLED is set to false/0/no."""
+    return os.environ.get("NEHA_TOOLS_ENABLED", "true").strip().lower() not in ("false", "0", "no", "off")
 
 
 def get_max_turns() -> int:
@@ -130,13 +143,104 @@ def _trim_history() -> None:
         _conversation_history = _conversation_history[-max_messages:]
 
 
+def _tool_calls_of(msg: Any) -> List[Any]:
+    """Returns the tool calls of a completion message (robust to mocks / None)."""
+    calls = getattr(msg, "tool_calls", None)
+    return list(calls) if isinstance(calls, (list, tuple)) else []
+
+
+def get_reasoning_effort() -> Optional[str]:
+    """
+    Reasoning effort for reasoning models (Groq gpt-oss). 'low' keeps voice replies
+    fast and saves tokens on the free tier. Override with GROQ_REASONING_EFFORT
+    (low/medium/high, or 'off' to never send the parameter).
+    """
+    value = os.environ.get("GROQ_REASONING_EFFORT", "low").strip().lower()
+    if value in ("", "off", "none", "default"):
+        return None
+    return value if "gpt-oss" in get_configured_model() else None
+
+
+def _fallback_reply(tool_results: List[Tuple[str, Dict[str, Any]]]) -> str:
+    """Builds a short confirmation when the model ran tools but returned no text."""
+    if not tool_results:
+        return ""
+    name, result = tool_results[-1]
+    if result.get("ok"):
+        detail = next((str(result[k]) for k in ("opened", "result", "label", "cancelled") if k in result), "")
+        return f"Ho gaya, Rocky{': ' + detail if detail else '.'}"
+    return f"Maaf kijiye Rocky, yeh nahi ho paya: {result.get('error', name)}"
+
+
+def _is_tool_use_failure(err: Exception) -> bool:
+    """Groq returns 400 'tool_use_failed' when the model emits a malformed tool call."""
+    text = str(getattr(err, "body", "") or "") + " " + str(err)
+    return "tool_use_failed" in text or "failed to call a function" in text.lower()
+
+
+def _run_completion_loop(client: Any, model_name: str, messages: List[Dict[str, Any]]) -> str:
+    """
+    Calls the model, executing any requested tools and feeding results back,
+    until the model produces a final text answer (or MAX_TOOL_ROUNDS is hit).
+    """
+    use_tools = tools_enabled()
+    tool_results: List[Tuple[str, Dict[str, Any]]] = []
+    effort = get_reasoning_effort()
+    for _round in range(MAX_TOOL_ROUNDS + 1):
+        kwargs: Dict[str, Any] = {"model": model_name, "messages": messages}
+        if effort:
+            kwargs["reasoning_effort"] = effort
+        offer_tools = use_tools and _round < MAX_TOOL_ROUNDS
+        if offer_tools:
+            kwargs["tools"] = tools.get_tool_schemas()
+            kwargs["tool_choice"] = "auto"
+
+        try:
+            completion = client.chat.completions.create(**kwargs)
+        except BadRequestError as err:
+            if offer_tools and _is_tool_use_failure(err):
+                # Model produced a broken tool call: answer without tools instead.
+                use_tools = False
+                continue
+            raise
+
+        msg = completion.choices[0].message
+        calls = _tool_calls_of(msg) if offer_tools else []
+        if not calls:
+            text = (msg.content or "").strip()
+            return text or _fallback_reply(tool_results)
+
+        messages.append({
+            "role": "assistant",
+            "content": msg.content or "",
+            "tool_calls": [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
+                for c in calls
+            ],
+        })
+        for c in calls:
+            result_json = tools.execute(c.function.name, c.function.arguments)
+            try:
+                tool_results.append((c.function.name, json.loads(result_json)))
+            except ValueError:
+                pass
+            messages.append({
+                "role": "tool",
+                "tool_call_id": c.id,
+                "content": result_json,
+            })
+    return _fallback_reply(tool_results)
+
+
 def get_response(message: str) -> str:
     """
     Sends the user message along with session history to Groq and returns the response.
 
     Guarantees:
-    - Retains system prompt at index 0.
+    - System prompt (with live time + long-term memory) is always first.
     - Sends recent conversation history for multi-turn context.
+    - The model may call tools; only the final answer text is stored in history.
     - Bounded history (trims oldest turns when limit is reached).
     - If the API call fails, the turn is NOT added to history (no corrupt/half turns).
     - Clear, friendly error messages without sensitive credential leakage.
@@ -146,8 +250,8 @@ def get_response(message: str) -> str:
         return ""
 
     # Construct messages payload: System prompt + historical turns + new user message
-    messages_payload: List[Dict[str, str]] = [
-        {"role": "system", "content": SYSTEM_PROMPT}
+    messages_payload: List[Dict[str, Any]] = [
+        {"role": "system", "content": build_system_prompt(memory.format_for_prompt())}
     ]
     messages_payload.extend(_conversation_history)
     messages_payload.append({"role": "user", "content": clean_message})
@@ -156,13 +260,7 @@ def get_response(message: str) -> str:
 
     try:
         client = get_client()
-        completion = client.chat.completions.create(
-            model=model_name,
-            messages=messages_payload,
-        )
-
-        reply_text = completion.choices[0].message.content or ""
-        reply_clean = reply_text.strip()
+        reply_clean = _run_completion_loop(client, model_name, messages_payload)
 
         # SUCCESS: Only now commit the complete turn to session history
         _conversation_history.append({"role": "user", "content": clean_message})
@@ -223,6 +321,25 @@ ERROR_PREFIXES: Tuple[str, ...] = (
     "[API Error]",
     "[Unexpected Error]",
 )
+
+
+_SPOKEN_ERROR_NOTICES: Dict[str, str] = {
+    "[Rate Limit Notice]": "Rocky, Groq ki free limit abhi full hai. Bas das-pandrah second ruko, phir dobara bolo.",
+    "[Network/Timeout Error]": "Rocky, internet connection mein problem lag rahi hai. Please check karo.",
+    "[Authentication Error]": "Rocky, Groq API key mein problem hai. Screen pe details dekho.",
+}
+
+
+def spoken_notice_for_error(response: str) -> str:
+    """
+    Short, FIXED sentence to speak when a reply is an error, so NEHA never goes
+    silent. The raw error text itself is never spoken (it may contain details).
+    """
+    trimmed = (response or "").strip()
+    for prefix, notice in _SPOKEN_ERROR_NOTICES.items():
+        if trimmed.startswith(prefix):
+            return notice
+    return "Maaf kijiye Rocky, kuch gadbad ho gayi. Details screen pe hain."
 
 
 def is_error_response(response: str) -> bool:

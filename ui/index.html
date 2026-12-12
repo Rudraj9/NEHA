@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NEHA — Voice-First AI Companion</title>
+  <title>NEHA — Holographic AI Co-Pilot</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -19,9 +19,9 @@
         </div>
         <div class="brand-info">
           <h1>NEHA</h1>
-          <span class="brand-subtitle">Voice-First Companion</span>
+          <span class="brand-subtitle">Holographic Co-Pilot</span>
         </div>
-        <span class="model-pill" id="header-model-pill">Groq Llama-3</span>
+        <span class="model-pill" id="header-model-pill">Groq</span>
         <span class="provider-pill" id="header-provider-pill">Local SAPI5</span>
       </div>
 
@@ -57,6 +57,53 @@
 
     <!-- Main Orb-Focused Stage -->
     <main class="orb-stage">
+      <!-- Holographic HUD frame + side telemetry panels -->
+      <div class="hud-grid" aria-hidden="true"></div>
+      <div class="hud-corner tl"></div><div class="hud-corner tr"></div>
+      <div class="hud-corner bl"></div><div class="hud-corner br"></div>
+
+      <aside class="hud-panel hud-left" aria-label="System telemetry">
+        <div class="hud-title"><span class="hud-blip"></span>SYSTEM</div>
+        <div class="hud-clock" id="hud-clock">--:--:--</div>
+        <div class="hud-date" id="hud-date">--</div>
+
+        <div class="hud-meter">
+          <div class="hud-meter-row"><span>POWER</span><span id="hud-battery-val">--</span></div>
+          <div class="hud-bar"><i id="hud-battery-bar"></i></div>
+        </div>
+        <div class="hud-meter">
+          <div class="hud-meter-row"><span>MEMORY LOAD</span><span id="hud-ram-val">--</span></div>
+          <div class="hud-bar"><i id="hud-ram-bar"></i></div>
+        </div>
+        <div class="hud-meter">
+          <div class="hud-meter-row"><span>STORAGE USED</span><span id="hud-disk-val">--</span></div>
+          <div class="hud-bar"><i id="hud-disk-bar"></i></div>
+        </div>
+
+        <dl class="hud-kv">
+          <dt>UPTIME</dt><dd id="hud-uptime">--</dd>
+          <dt>CORE</dt><dd id="hud-model">--</dd>
+          <dt>VOICE</dt><dd id="hud-voice">--</dd>
+          <dt>LANGUAGE</dt><dd>AUTO · MULTI</dd>
+        </dl>
+      </aside>
+
+      <aside class="hud-panel hud-right" aria-label="Activity">
+        <div class="hud-title"><span class="hud-blip"></span>ACTIVITY</div>
+
+        <div class="hud-section-label">TIMERS</div>
+        <ul class="hud-list" id="hud-timers"><li class="hud-empty">No active timers</li></ul>
+
+        <dl class="hud-kv">
+          <dt>MEMORY</dt><dd id="hud-memory">0 facts</dd>
+          <dt>GESTURES</dt><dd id="hud-gestures">OFFLINE</dd>
+          <dt>LAST SIGNAL</dt><dd id="hud-last-gesture">—</dd>
+        </dl>
+
+        <div class="hud-section-label">ACTION LOG</div>
+        <ul class="hud-list hud-log" id="hud-log"><li class="hud-empty">Awaiting commands…</li></ul>
+      </aside>
+
       <!-- Central Presence Canvas -->
       <div class="orb-hero-container">
         <canvas id="neha-orb-canvas"></canvas>
@@ -102,6 +149,17 @@
           <span class="circle-btn-tooltip">Click to Talk</span>
         </button>
 
+        <!-- Gesture Control Toggle (webcam hand gestures, processed locally) -->
+        <button class="btn-action-circle gesture-btn" id="btn-toggle-gestures" title="Toggle hand-gesture control (webcam)">
+          <svg viewBox="0 0 24 24">
+            <path d="M18 11V6a2 2 0 0 0-4 0v5"></path>
+            <path d="M14 10V4a2 2 0 0 0-4 0v6"></path>
+            <path d="M10 10.5V6a2 2 0 0 0-4 0v8"></path>
+            <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>
+          </svg>
+          <span class="circle-btn-tooltip" id="gesture-btn-tooltip">Gestures Off</span>
+        </button>
+
         <!-- Stop Speech Control (Visible when speaking) -->
         <button class="btn-action-circle stop-speech-btn" id="btn-stop-speech-hero" title="Stop speech playback">
           <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"></rect></svg>
@@ -115,6 +173,16 @@
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
         </svg>
         <span>Wake-word detection runs 100% locally on your PC. Audio is only sent for transcription after “Hi NEHA” wakes the assistant.</span>
+      </div>
+
+      <!-- Gesture Legend (visible while gesture control is on) -->
+      <div class="gesture-legend" id="gesture-legend">
+        <span class="gesture-chip" data-gesture="Thumb_Up">👍 Talk / Send</span>
+        <span class="gesture-chip" data-gesture="Open_Palm">✋ Stop</span>
+        <span class="gesture-chip" data-gesture="Thumb_Down">👎 Cancel</span>
+        <span class="gesture-chip" data-gesture="Victory">✌️ Mute</span>
+        <span class="gesture-chip" data-gesture="Pointing_Up">☝️ Chat</span>
+        <span class="gesture-legend-note">Camera frames stay on this PC.</span>
       </div>
 
       <!-- Manual Recording Progress Card (Hidden unless manual recording) -->
@@ -371,6 +439,7 @@
 
   <!-- Scripts -->
   <script src="orb.js"></script>
+  <script src="hologram.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

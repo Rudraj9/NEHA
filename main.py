@@ -30,7 +30,10 @@ from assistant.brain import (
     validate_credentials,
     get_configured_model,
     is_error_response,
+    spoken_notice_for_error,
 )
+from assistant import memory as neha_memory
+from assistant import tools as neha_tools
 from voice import (
     speak,
     set_voice_enabled,
@@ -63,10 +66,11 @@ def _process_conversation_turn(user_text: str) -> bool:
         # 1. Print AI response before speaking it
         print(f"\n{ASSISTANT_NAME} > {response}\n")
 
-        # 2. Speak only successful responses (never read error prefixes aloud)
-        if not is_error_response(response):
+        # 2. Speak the answer; for errors speak only a short fixed notice (never the raw error)
+        speech = spoken_notice_for_error(response) if is_error_response(response) else response
+        if speech:
             try:
-                speak(response)
+                speak(speech)
             except KeyboardInterrupt:
                 stop_speech()
                 print(f"\n\nAlvida {USER_NAME}! NEHA session band ho raha hai.")
@@ -190,6 +194,13 @@ def main() -> None:
     """
     Main entry point for NEHA chat loop.
     """
+    # Multilingual replies (Tamil, Devanagari, emoji...) must never crash a cp1252 console/pipe
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
     separator = "=" * 65
 
     # 1. Startup Credential Validation
@@ -215,8 +226,25 @@ def main() -> None:
     print(f"STT Model   : {stt_model}")
     print(f"Voice Output: {voice_state} (Type '/voice off' to mute, '/voice status' for details)")
     print("Speech Input: Ready (Type '/listen' to speak, '/mic list' to view microphones)")
+    print("Hologram UI : This is the text terminal. For the animated hologram app run NEHA.bat")
+    print("              (or: .venv\\Scripts\\python.exe desktop.py)")
     print(separator)
     print()
+
+    # Show tool actions and announce finished timers in the terminal
+    neha_tools.set_action_listener(
+        lambda ev: print(f"  [{'⚡' if ev.get('ok') else '⚠'} {ev.get('summary')}]", flush=True)
+    )
+
+    def _announce_timer(message: str) -> None:
+        print(f"\n\n⏰ [{ASSISTANT_NAME}]: {message}\n{USER_NAME} > ", end="", flush=True)
+        if is_voice_enabled() and not is_speaking():
+            try:
+                speak(message)
+            except Exception:
+                pass
+
+    neha_tools.set_timer_notifier(_announce_timer)
 
     # 3. Interactive Chat Loop
     try:
@@ -288,6 +316,24 @@ def main() -> None:
                 print(f"\n[{ASSISTANT_NAME}]: Voice provider Local Windows SAPI5 (Offline) par set kar diya gaya hai.\n")
                 continue
 
+            # Long-term memory commands (handled locally)
+            if clean_lower in ("/memory", "memory"):
+                facts = neha_memory.list_facts()
+                if not facts:
+                    print(f"\n[{ASSISTANT_NAME}]: Abhi kuch yaad nahi hai. Boliye 'yaad rakhna ki ...'\n")
+                else:
+                    print(f"\n[{ASSISTANT_NAME} Memory]:")
+                    for f in facts:
+                        print(f"  [{f['id']}] {f['fact']}  ({f.get('saved', '')})")
+                    print("  (Delete: '/forget <id or text>')\n")
+                continue
+
+            if clean_lower.startswith("/forget "):
+                removed = neha_memory.forget(clean_input[len("/forget "):])
+                msg = f"{len(removed)} fact(s) bhula diye." if removed else "Koi matching fact nahi mila."
+                print(f"\n[{ASSISTANT_NAME}]: {msg}\n")
+                continue
+
             # Case-insensitive clear command (resets session history)
             if clean_lower == "clear":
                 clear_history()
@@ -299,7 +345,8 @@ def main() -> None:
                 break
 
     finally:
-        # Ensure shutdown cleans up speech resources
+        # Ensure shutdown cleans up speech resources and pending timers
+        neha_tools.cancel_all_timers()
         stop_speech()
 
 

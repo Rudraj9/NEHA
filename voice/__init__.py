@@ -4,6 +4,11 @@ Exports speech synthesis (TTS), microphone capture (recorder), speech-to-text (S
 voice activity detection (VAD), wake-word detection, acknowledgment, and hands-free coordination.
 """
 
+# Load .env before submodules read their settings at import time (e.g. TTS_PROVIDER).
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from .tts import (
     speak,
     is_voice_enabled,

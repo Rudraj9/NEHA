@@ -18,6 +18,7 @@ Guarantees:
 """
 
 import os
+import time
 from typing import Optional, Any
 
 from .local_tts import (
@@ -108,7 +109,7 @@ def get_voice_status() -> str:
     )
 
 
-def speak(text: str) -> bool:
+def _speak_impl(text: str) -> bool:
     """
     Speaks the given text using the active TTS provider.
     Ensures that failures do not crash the assistant and gracefully fall back to text chat.
@@ -168,3 +169,28 @@ def stop_speech() -> None:
     _is_speaking = False
     stop_sarvam_speech()
     stop_local_speech()
+
+
+def speak(text: str) -> bool:
+    """
+    Speaks text via the active provider and prints a one-line voice log, so a
+    silent reply is never a mystery (set VOICE_LOG=false to hide it).
+    """
+    if not _voice_enabled or not (text or "").strip():
+        return _speak_impl(text)
+    log = os.environ.get("VOICE_LOG", "true").strip().lower() not in ("false", "0", "no", "off")
+    provider = _active_provider
+    t0 = time.time()
+    ok = _speak_impl(text)
+    if log:
+        took = time.time() - t0
+        if ok:
+            line = f"[Voice] OK - {provider} spoke {len(text.strip())} chars in {took:.1f}s"
+        else:
+            line = (f"[Voice] NOT SPOKEN via {provider} ({took:.1f}s). "
+                    "Check the warning above, '/voice status', or your output device.")
+        try:
+            print(line, flush=True)
+        except Exception:
+            pass  # logging must never break speech
+    return ok
